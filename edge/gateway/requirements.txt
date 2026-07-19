@@ -1,0 +1,39 @@
+# Industrial IoT - Edge Gateway Dependencies
+
+# MQTT Client
+paho-mqtt==1.6.1
+
+# Kafka Client
+aiokafka==0.10.0
+
+# HTTP Server
+fastapi==0.109.0
+uvicorn[standard]==0.27.0
+
+# Async Support
+anyio==4.1.0
+httpx==0.26.0
+
+# Serial Communication (for Modbus, etc.)
+pyserial==3.5
+
+# Modbus
+pymodbus==3.5.4
+
+# OPC UA
+opcua==0.98.14
+
+# Configuration
+python-dotenv==1.0.0
+pydantic==2.5.3
+pydantic-settings==2.1.0
+
+# Logging
+structlog==23.2.0
+
+# Edge-specific
+edgexfoundry==0.1.0  # Optional: EdgeX Foundry SDK
+
+# Testing
+pytest==7.4.4
+pytest-asyncio==0.23.3

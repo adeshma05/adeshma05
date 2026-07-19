@@ -1,0 +1,351 @@
+version: '3.8'
+
+# Industrial IoT Platform - Core Services
+# Run with: docker-compose -f docker-compose.core.yml up -d
+
+services:
+  # ============================================================================
+  # Messaging Layer
+  # ============================================================================
+  
+  # Zookeeper (Required by Kafka)
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    container_name: iiot-zookeeper
+    restart: unless-stopped
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    networks:
+      - iiot-network
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+      - zookeeper_log:/var/lib/zookeeper/log
+
+  # Apache Kafka (Event Streaming)
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    container_name: iiot-kafka
+    restart: unless-stopped
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    networks:
+      - iiot-network
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+
+  # Kafka UI (Web Interface for Kafka)
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: iiot-kafka-ui
+    restart: unless-stopped
+    depends_on:
+      - kafka
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+    networks:
+      - iiot-network
+
+  # Mosquitto (MQTT Broker for Edge Devices)
+  mosquitto:
+    image: eclipse-mosquitto:2.0.18
+    container_name: iiot-mosquitto
+    restart: unless-stopped
+    ports:
+      - "1883:1883"  # MQTT
+      - "9001:9001"  # MQTT over WebSockets
+    networks:
+      - iiot-network
+    volumes:
+      - mosquitto_config:/mosquitto/config
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_log:/mosquitto/log
+
+  # ============================================================================
+  # Database Layer
+  # ============================================================================
+  
+  # TimescaleDB (Time-Series Database)
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: iiot-timescaledb
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: iiot
+      TIMESCALEDB_TELEMETRY: off
+    ports:
+      - "5432:5432"
+    networks:
+      - iiot-network
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # TimescaleDB Prometheus Extension
+  timescaledb-prometheus:
+    image: timescale/prometheus-extension:latest
+    container_name: iiot-timescaledb-prometheus
+    restart: unless-stopped
+    depends_on:
+      - timescaledb
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: iiot
+      POSTGRES_HOST: timescaledb
+    networks:
+      - iiot-network
+
+  # MongoDB (Document Storage for Metadata)
+  mongodb:
+    image: mongo:7.0
+    container_name: iiot-mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: password
+      MONGO_INITDB_DATABASE: iiot_metadata
+    ports:
+      - "27017:27017"
+    networks:
+      - iiot-network
+    volumes:
+      - mongodb_data:/data/db
+
+  # ============================================================================
+  # Processing Layer
+  # ============================================================================
+  
+  # Apache Flink (Stream Processing)
+  flink-jobmanager:
+    image: flink:1.17
+    container_name: iiot-flink-jobmanager
+    restart: unless-stopped
+    ports:
+      - "8081:8081"
+    command: jobmanager
+    environment:
+      - JOB_MANAGER_RPC_ADDRESS=flink-jobmanager
+    networks:
+      - iiot-network
+
+  flink-taskmanager:
+    image: flink:1.17
+    container_name: iiot-flink-taskmanager
+    restart: unless-stopped
+    depends_on:
+      - flink-jobmanager
+    command: taskmanager
+    environment:
+      - JOB_MANAGER_RPC_ADDRESS=flink-jobmanager
+    networks:
+      - iiot-network
+
+  # ============================================================================
+  # Low-Code Development
+  # ============================================================================
+  
+  # Node-RED (Flow-Based Programming)
+  nodered:
+    image: nodered/node-red:latest
+    container_name: iiot-nodered
+    restart: unless-stopped
+    ports:
+      - "1880:1880"
+    networks:
+      - iiot-network
+    volumes:
+      - nodered_data:/data
+    environment:
+      - NODE_RED_ENABLE_PROJECTS=true
+
+  # ============================================================================
+  # Monitoring & Observability
+  # ============================================================================
+  
+  # Prometheus (Metrics Collection)
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: iiot-prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    networks:
+      - iiot-network
+    volumes:
+      - prometheus_config:/etc/prometheus
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=200h'
+      - '--web.enable-lifecycle'
+
+  # Grafana (Visualization)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: iiot-grafana
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+      - timescaledb
+    ports:
+      - "3000:3000"
+    networks:
+      - iiot-network
+    volumes:
+      - grafana_data:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+
+  # Loki (Log Aggregation)
+  loki:
+    image: grafana/loki:latest
+    container_name: iiot-loki
+    restart: unless-stopped
+    ports:
+      - "3100:3100"
+    networks:
+      - iiot-network
+    volumes:
+      - loki_data:/loki
+    command: -config.file=/etc/loki/local-config.yaml
+
+  # Promtail (Log Collection Agent)
+  promtail:
+    image: grafana/promtail:latest
+    container_name: iiot-promtail
+    restart: unless-stopped
+    depends_on:
+      - loki
+    networks:
+      - iiot-network
+    volumes:
+      - /var/log:/var/log
+      - promtail_config:/etc/promtail
+    command: -config.file=/etc/promtail/config.yml
+
+  # ============================================================================
+  # Authentication
+  # ============================================================================
+  
+  # Keycloak (Identity & Access Management)
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0
+    container_name: iiot-keycloak
+    restart: unless-stopped
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://timescaledb:5432/keycloak
+      KC_DB_USERNAME: postgres
+      KC_DB_PASSWORD: password
+      KC_HOSTNAME: localhost
+      KC_PROXY: edge
+      KC_HTTP_ENABLED: "true"
+    ports:
+      - "8081:8080"
+    networks:
+      - iiot-network
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    command: ["start-dev"]
+
+  # ============================================================================
+  # API Gateway
+  # ============================================================================
+  
+  # Kong (API Gateway)
+  kong:
+    image: kong:3.6
+    container_name: iiot-kong
+    restart: unless-stopped
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: timescaledb
+      KONG_PG_USER: postgres
+      KONG_PG_PASSWORD: password
+      KONG_PG_DATABASE: kong
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+      KONG_PROXY_LISTEN: 0.0.0.0:8000
+    ports:
+      - "8000:8000"  # Proxy
+      - "8001:8001"  # Admin
+    networks:
+      - iiot-network
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+
+  # Konga (Kong Admin UI)
+  konga:
+    image: pantsel/konga:latest
+    container_name: iiot-konga
+    restart: unless-stopped
+    depends_on:
+      - kong
+    ports:
+      - "1337:1337"
+    networks:
+      - iiot-network
+    environment:
+      NODE_ENV: production
+
+# ============================================================================
+# Networks & Volumes
+# ============================================================================
+
+networks:
+  iiot-network:
+    driver: bridge
+
+volumes:
+  zookeeper_data:
+  zookeeper_log:
+  kafka_data:
+  mosquitto_config:
+  mosquitto_data:
+  mosquitto_log:
+  timescaledb_data:
+  mongodb_data:
+  nodered_data:
+  prometheus_config:
+  prometheus_data:
+  grafana_data:
+  loki_data:
+  promtail_config:
